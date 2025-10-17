@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>🇺🇦 우크라이나 공습경보 모니터 (실시간)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+  :root{--brand:#1e3a8a;--ok:#16a34a;--alert:#e11d48;--bg:#f4f6f8}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Inter,'Noto Sans KR',system-ui,sans-serif;background:var(--bg);color:#111;overflow:hidden}
+  header{background:var(--brand);color:#fff;text-align:center;padding:14px 10px;font-weight:700;box-shadow:0 2px 6px rgba(0,0,0,.1)}
+  .container{display:flex;height:calc(100vh - 56px)}
+  #map{flex:1;height:100%}
+  #panel{width:360px;background:#fff;box-shadow:-2px 0 10px rgba(0,0,0,.1);overflow-y:auto;transition:transform .3s ease;display:flex;flex-direction:column}
+  #panel.hidden{transform:translateX(100%)}
+  #toggleBtn{position:absolute;top:66px;right:360px;background:var(--brand);color:#fff;border:none;border-radius:8px 0 0 8px;padding:8px 12px;cursor:pointer;z-index:10;font-weight:700}
+  #panel.hidden + #toggleBtn{right:0}
+  .panel-header{position:sticky;top:0;z-index:5;padding:10px;border-bottom:1px solid #eee;background:#f9fafb;display:flex;gap:8px;align-items:center;justify-content:space-between}
+  .btn{border:none;border-radius:8px;padding:7px 10px;font-weight:700;cursor:pointer}
+  .btn.primary{background:var(--brand);color:#fff}
+  .btn.ghost{background:#fff;border:1px solid #ddd}
+  .pill{display:inline-flex;gap:6px;align-items:center;font-weight:700}
+  .status-dot{width:10px;height:10px;border-radius:50%}
+  .dot-ok{background:var(--ok)} .dot-alert{background:var(--alert)}
+  .obl-card{margin:10px;padding:12px;border-radius:12px;background:#f9fafb;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .obl-head{display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+  .obl-name{font-weight:700}
+  .obl-meta{font-size:.85rem;color:#666}
+  .city-list{margin-top:8px;border-top:1px dashed #e5e7eb;padding-top:6px;display:none}
+  .city{display:flex;justify-content:space-between;padding:6px 0;font-size:.95rem}
+  .ok{color:var(--ok)} .alert{color:var(--alert)}
+  footer{padding:10px 12px;color:#666;font-size:.8rem}
+  .err{color:#b91c1c;font-size:.85rem}
+</style>
+</head>
+<body>
+<header>🇺🇦 우크라이나 공습경보 모니터 — 실시간</header>
+
+<div class="container">
+  <div id="map"></div>
+
+  <div id="panel">
+    <div class="panel-header">
+      <div style="display:flex;gap:8px;align-items:center">
+        <span style="font-weight:700">📋 지역별 현황</span>
+        <span id="globalBadge" class="pill"><span class="status-dot"></span><span id="globalText">—</span></span>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn ghost" id="sseBtn">📡 SSE끔</button>
+        <button class="btn ghost" id="autoBtn">⏯ 자동</button>
+        <button class="btn primary" id="refreshBtn">🔄 새로고침</button>
+      </div>
+    </div>
+    <div id="list"></div>
+    <footer>
+      <div id="msg" class="err"></div>
+      데이터: 비공식 API(raid.fly.dev). 공식 “부분 경보(P)”는 alerts.in.ua API(키/프록시 필요).<br/>
+      시간대: Asia/Seoul 기준.
+    </footer>
+  </div>
+  <button id="toggleBtn">◀ 목록</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const API_STATES = 'https://raid.fly.dev/api/states';
+const API_SSE    = 'https://raid.fly.dev/api/states/live';
+const KST = 'Asia/Seoul';
+
+// 지도
+const map = L.map('map').setView([49.0, 31.0], 6);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+const layerOblast = L.layerGroup().addTo(map);
+const layerCities = L.layerGroup().addTo(map);
+
+const OBL_COORD = {
+  "Kyiv city":[50.45,30.52], "Kyiv oblast":[50.45,30.3], "Lviv oblast":[49.84,24.03],
+  "Kharkiv oblast":[49.99,36.23], "Odesa oblast":[46.48,30.73], "Odessa oblast":[46.48,30.73],
+  "Dnipro oblast":[48.46,35.05], "Vinnytsia oblast":[49.23,28.47], "Chernihiv oblast":[51.5,31.29],
+  "Sumy oblast":[50.91,34.79], "Zaporizhzhia oblast":[47.83,35.17], "Mykolaiv oblast":[46.97,31.99],
+  "Poltava oblast":[49.35,34.0], "Cherkasy oblast":[49.44,32.06], "Zhytomyr oblast":[50.25,28.66],
+  "Kirovohrad oblast":[48.51,32.26], "Kherson oblast":[46.64,32.62], "Rivne oblast":[50.62,26.25],
+  "Volyn oblast":[50.75,25.33], "Ternopil oblast":[49.55,25.59], "Ivano-Frankivsk oblast":[48.92,24.71],
+  "Zakarpattia oblast":[48.62,22.3], "Chernivtsi oblast":[48.3,25.93], "Luhansk oblast":[48.57,39.3],
+  "Donetsk oblast":[48.0,37.8], "Khmelnytskyi oblast":[49.42,26.99]
+};
+
+const OBL_CITIES = {
+  "Kyiv city":[["Kyiv",50.45,30.52]],
+  "Lviv oblast":[["Lviv",49.84,24.03],["Drohobych",49.35,23.5]],
+  "Kharkiv oblast":[["Kharkiv",49.99,36.23],["Izium",49.21,37.26]],
+  "Odesa oblast":[["Odesa",46.48,30.73],["Chornomorsk",46.3,30.66]],
+  "Dnipro oblast":[["Dnipro",48.46,35.05],["Kryvyi Rih",47.91,33.39]],
+  "Vinnytsia oblast":[["Vinnytsia",49.23,28.47],["Zhmerynka",49.04,28.1]],
+  "Chernihiv oblast":[["Chernihiv",51.5,31.29],["Nizhyn",51.05,31.89]],
+  "Sumy oblast":[["Sumy",50.91,34.79],["Okhtyrka",50.31,34.89]],
+  "Zaporizhzhia oblast":[["Zaporizhzhia",47.84,35.14],["Melitopol",46.84,35.37]],
+  "Mykolaiv oblast":[["Mykolaiv",46.97,31.99],["Yuzhnoukrainsk",47.82,31.18]],
+  "Poltava oblast":[["Poltava",49.59,34.55],["Kremenchuk",49.07,33.41]],
+  "Cherkasy oblast":[["Cherkasy",49.44,32.06],["Uman",48.75,30.22]],
+  "Zhytomyr oblast":[["Zhytomyr",50.25,28.66],["Berdychiv",49.89,28.59]],
+  "Kirovohrad oblast":[["Kropyvnytskyi",48.51,32.26],["Oleksandriia",48.67,33.11]],
+  "Kherson oblast":[["Kherson",46.64,32.62],["Nova Kakhovka",46.77,33.37]],
+  "Rivne oblast":[["Rivne",50.62,26.25],["Dubno",50.42,25.74]],
+  "Volyn oblast":[["Lutsk",50.75,25.33],["Kovel",51.22,24.71]],
+  "Ternopil oblast":[["Ternopil",49.55,25.59],["Chortkiv",49.02,25.8]],
+  "Ivano-Frankivsk oblast":[["Ivano-Frankivsk",48.92,24.71],["Kalush",49.02,24.36]],
+  "Zakarpattia oblast":[["Uzhhorod",48.62,22.3],["Mukachevo",48.45,22.72]],
+  "Chernivtsi oblast":[["Chernivtsi",48.3,25.93],["Novodnistrovsk",48.58,27.45]],
+  "Kyiv oblast":[["Bila Tserkva",49.8,30.12],["Brovary",50.51,30.79]],
+  "Luhansk oblast":[["Sievierodonetsk",48.95,38.49],["Lysychansk",48.91,38.43]],
+  "Donetsk oblast":[["Donetsk",48.0,37.8],["Kramatorsk",48.74,37.58]],
+  "Khmelnytskyi oblast":[["Khmelnytskyi",49.42,26.99],["Kamianets-Podilskyi",48.68,26.58]]
+};
+
+const listEl = document.getElementById('list');
+const globalBadge = document.getElementById('globalBadge');
+const globalText  = document.getElementById('globalText');
+const refreshBtn  = document.getElementById('refreshBtn');
+const autoBtn     = document.getElementById('autoBtn');
+const sseBtn      = document.getElementById('sseBtn');
+const msgEl       = document.getElementById('msg');
+const panel       = document.getElementById('panel');
+const toggleBtn   = document.getElementById('toggleBtn');
+
+let autoTimer = null;
+let sse = null;
+
+// 패널 토글
+toggleBtn.addEventListener('click', ()=>{
+  panel.classList.toggle('hidden');
+  toggleBtn.textContent = panel.classList.contains('hidden') ? '▶ 목록' : '◀ 목록';
+});
+
+// 시간 포맷 (KST)
+const fmt = (iso) => {
+  if(!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleString('ko-KR',{ timeZone: KST, hour:'2-digit', minute:'2-digit' });
+};
+
+// 안전 렌더
+function render(states){
+  // 방어: 비정상 응답이면 모의데이터로 폴백
+  if(!Array.isArray(states) || states.length === 0){
+    states = mockStates();
+    setMsg('실시간 데이터가 비어/실패 → 모의데이터 표시 중');
+  } else {
+    setMsg('');
+  }
+
+  // 지도 초기화
+  layerOblast.clearLayers();
+  layerCities.clearLayers();
+
+  // 정렬 & 카운트
+  states.sort((a,b)=>(Number(!!b.alert)-Number(!!a.alert)) || (a.name_en||a.name||'').localeCompare(b.name_en||b.name||''));
+  let alertCount = states.reduce((n,s)=> n + (s.alert?1:0), 0);
+
+  // 글로벌 배지
+  const dot = globalBadge.querySelector('.status-dot');
+  if(alertCount>0){ dot.className='status-dot dot-alert'; globalText.textContent=`${alertCount}곳 경보`; }
+  else{ dot.className='status-dot dot-ok'; globalText.textContent='전체 정상'; }
+
+  // 패널
+  listEl.innerHTML = states.map(s=>{
+    const name = s.name_en || s.name || '(이름 없음)';
+    const changed = fmt(s.changed);
+    const alert = !!s.alert;
+    return `
+      <div class="obl-card" data-obl="${name}">
+        <div class="obl-head">
+          <div>
+            <div class="obl-name">${name}</div>
+            <div class="obl-meta">변경: ${changed}</div>
+          </div>
+          <div class="${alert?'alert':'ok'} pill">
+            <span class="status-dot ${alert?'dot-alert':'dot-ok'}"></span>
+            <span>${alert?'🚨 경보':'✅ 정상'}</span>
+          </div>
+        </div>
+        <div class="city-list"></div>
+      </div>`;
+  }).join('');
+
+  // 지도: 주 원 & 도시 마커
+  states.forEach(s=>{
+    const name = s.name_en || s.name || '';
+    const alert = !!s.alert;
+    const center = OBL_COORD[name];
+    if(center){
+      L.circle(center,{ radius: alert?70000:30000, color: alert?'#e11d48':'#16a34a', fillOpacity:.25 })
+        .bindPopup(`<b>${name}</b><br>${alert?'🚨 AIR ALERT':'✅ OK'}<br>변경: ${fmt(s.changed)}`)
+        .addTo(layerOblast);
+    }
+    const cities = OBL_CITIES[name] || [];
+    cities.forEach(([c,lat,lon])=>{
+      L.circleMarker([lat,lon],{ radius:7, color:alert?'#e11d48':'#16a34a', fillColor:alert?'#e11d48':'#16a34a', fillOpacity:.6 })
+       .bindPopup(`<b>${c}</b><br>${alert?'🚨 (주 경보 중)':'✅ (주 정상)'}`)
+       .addTo(layerCities);
+    });
+  });
+
+  // 카드 클릭 → 도시 펼치기
+  document.querySelectorAll('.obl-card').forEach(card=>{
+    card.addEventListener('click', ()=>{
+      const obl = card.getAttribute('data-obl');
+      const cityBox = card.querySelector('.city-list');
+      const isOpen = cityBox.style.display === 'block';
+      if(isOpen){ cityBox.style.display='none'; return; }
+
+      const parent = states.find(x=>(x.name_en||x.name)===obl);
+      const alert = !!(parent && parent.alert);
+      const cities = (OBL_CITIES[obl]||[]);
+      cityBox.innerHTML = cities.length ? cities.map(([c])=>`
+        <div class="city">
+          <span>${c}</span>
+          <span class="${alert?'alert':'ok'}">${alert?'🚨 경보 중':'✅ 정상'}</span>
+        </div>
+      `).join('') : `<div class="obl-meta">등록된 대표 도시 정보 없음</div>`;
+      cityBox.style.display='block';
+    });
+  });
+}
+
+// 모의 데이터(최후 보루)
+function mockStates(){
+  const now = new Date();
+  return [
+    { name_en:'Kyiv city', alert: true,  changed: now.toISOString() },
+    { name_en:'Lviv oblast', alert: false, changed: now.toISOString() },
+    { name_en:'Kharkiv oblast', alert: true,  changed: now.toISOString() }
+  ];
+}
+
+// 메시지
+function setMsg(msg){ msgEl.textContent = msg || ''; }
+
+// 안전 로더: 어떤 응답이 와도 states 배열을 뽑아낸다
+async function loadStates(){
+  try{
+    setMsg('');
+    const r = await fetch(API_STATES,{cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const json = await r.json();
+    // 다양한 형태 방어
+    let states = [];
+    if (Array.isArray(json)) states = json;
+    else if (Array.isArray(json.states)) states = json.states;
+    else if (json.state) states = [json.state];
+    render(states);
+  }catch(e){
+    console.error('불러오기 실패:', e);
+    setMsg('실시간 불러오기 실패 → 모의데이터 표시 중');
+    render([]); // 내부에서 mock으로 대체
+  }
+}
+
+// 자동 새로고침 토글 (1분)
+document.getElementById('autoBtn').addEventListener('click', ()=>{
+  if(autoTimer){ clearInterval(autoTimer); autoTimer=null; autoBtn.textContent='⏯ 자동'; }
+  else { loadStates(); autoTimer=setInterval(loadStates, 60000); autoBtn.textContent='⏸ 자동'; }
+});
+
+// 수동 새로고침
+document.getElementById('refreshBtn').addEventListener('click', loadStates);
+
+// SSE(실시간 스트리밍) 토글: 가능한 환경에서만 동작
+document.getElementById('sseBtn').addEventListener('click', ()=>{
+  if(sse){ sse.close(); sse=null; sseBtn.textContent='📡 SSE끔'; return; }
+  try{
+    sse = new EventSource(API_SSE);
+    sse.onopen = ()=> sseBtn.textContent='📡 SSE켬';
+    sse.onmessage = (e)=> {
+      if(e?.data && e.event !== 'ping') loadStates();
+    };
+    sse.onerror = ()=> { sse?.close(); sse=null; sseBtn.textContent='📡 SSE끔'; };
+  }catch(err){
+    sse=null; sseBtn.textContent='📡 SSE끔';
+  }
+});
+
+// 초기 로드
+loadStates();
+</script>
+</body>
+</html>
